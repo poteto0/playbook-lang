@@ -192,6 +192,8 @@ impl IRGenerator {
                 phase_end_positions.insert(move_action.player.clone(), move_action.target);
             }
 
+            let moved: HashSet<String> = action.moves.iter().map(|m| m.player.clone()).collect();
+
             // 2. Create Interactions for this phase
             // Moves
             for move_action in action.moves {
@@ -221,7 +223,13 @@ impl IRGenerator {
                 }));
             }
 
-            // Screens
+            // Screens. A screener ends the phase at the screen's target, so
+            // the next phase starts from there. Screen ends are collected and
+            // applied after all screens are resolved, so a screen targeting
+            // another screener (`p:after`) still sees the move-resolved
+            // position rather than depending on declaration order. If the
+            // same player also moves in this action, the move wins.
+            let mut screen_ends = Vec::with_capacity(action.screens.len());
             for screen in action.screens {
                 let from = match phase_start_positions.get(&screen.player) {
                     Some(pos) => *pos,
@@ -249,6 +257,10 @@ impl IRGenerator {
                     PathType::Curve(d) => Some(d),
                 };
 
+                if !moved.contains(&screen.player) {
+                    screen_ends.push((screen.player.clone(), to));
+                }
+
                 interactions.push(Interaction::Screen(ScreenLine {
                     screener_id: screen.player,
                     from,
@@ -256,6 +268,7 @@ impl IRGenerator {
                     curve,
                 }));
             }
+            phase_end_positions.extend(screen_ends);
 
             // Passes
             for pass in action.passes {
@@ -1061,6 +1074,131 @@ mod tests {
                 .end_pos,
             (0.0, 80.0)
         );
+    }
+
+    fn screen_to(player: &str, target: ScreenTarget) -> ScreenAction {
+        ScreenAction {
+            player: player.to_string(),
+            target,
+            timing: Timing::None,
+            path_type: PathType::Straight,
+            span: dummy_span(),
+        }
+    }
+
+    #[test]
+    fn test_move_after_screen_starts_from_screen_end() {
+        // Regression for #113: a screener ends the phase at the screen's
+        // target, so its next move starts from there.
+        let mut positions = HashMap::new();
+        positions.insert("p1".to_string(), ((50.0, 60.0), dummy_span()));
+        positions.insert("p5".to_string(), ((0.0, 0.0), dummy_span()));
+
+        let playbook = Playbook {
+            players: vec!["p1".to_string(), "p5".to_string()],
+            state: State {
+                positions,
+                ..Default::default()
+            },
+            actions: vec![
+                Action {
+                    screens: vec![screen_to("p5", ScreenTarget::Coordinate(0.0, -40.0))],
+                    ..Default::default()
+                },
+                Action {
+                    moves: vec![MoveAction {
+                        player: "p5".to_string(),
+                        target: (90.0, -80.0),
+                        path_type: PathType::Straight,
+                        span: dummy_span(),
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let scene = IRGenerator::generate(playbook).unwrap();
+        let mv = scene
+            .interactions
+            .iter()
+            .find_map(|i| match i {
+                Interaction::Move(m) => Some(m),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(mv.from, (0.0, -40.0));
+        let p5 = scene.entities.iter().find(|e| e.id == "p5").unwrap();
+        assert_eq!(p5.end_pos, (90.0, -80.0));
+    }
+
+    #[test]
+    fn test_screen_updates_end_position_and_later_screens_start_there() {
+        let mut positions = HashMap::new();
+        positions.insert("p1".to_string(), ((0.0, 0.0), dummy_span()));
+        positions.insert("p2".to_string(), ((30.0, 30.0), dummy_span()));
+
+        let playbook = Playbook {
+            players: vec!["p1".to_string(), "p2".to_string()],
+            state: State {
+                positions,
+                ..Default::default()
+            },
+            actions: vec![
+                Action {
+                    screens: vec![screen_to("p1", ScreenTarget::Player("p2".to_string()))],
+                    ..Default::default()
+                },
+                Action {
+                    screens: vec![screen_to("p1", ScreenTarget::Coordinate(-10.0, 0.0))],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let scene = IRGenerator::generate(playbook).unwrap();
+        let screens: Vec<_> = scene
+            .interactions
+            .iter()
+            .filter_map(|i| match i {
+                Interaction::Screen(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(screens[0].to, (30.0, 30.0));
+        assert_eq!(screens[1].from, (30.0, 30.0));
+        let p1 = scene.entities.iter().find(|e| e.id == "p1").unwrap();
+        assert_eq!(p1.end_pos, (-10.0, 0.0));
+    }
+
+    #[test]
+    fn test_move_wins_over_screen_in_same_action() {
+        let mut positions = HashMap::new();
+        positions.insert("p1".to_string(), ((0.0, 0.0), dummy_span()));
+
+        let playbook = Playbook {
+            players: vec!["p1".to_string()],
+            state: State {
+                positions,
+                ..Default::default()
+            },
+            actions: vec![Action {
+                moves: vec![MoveAction {
+                    player: "p1".to_string(),
+                    target: (20.0, 0.0),
+                    path_type: PathType::Straight,
+                    span: dummy_span(),
+                }],
+                screens: vec![screen_to("p1", ScreenTarget::Coordinate(0.0, 20.0))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let scene = IRGenerator::generate(playbook).unwrap();
+        let p1 = scene.entities.iter().find(|e| e.id == "p1").unwrap();
+        assert_eq!(p1.end_pos, (20.0, 0.0));
     }
 
     #[test]
