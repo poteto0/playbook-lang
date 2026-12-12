@@ -73,12 +73,33 @@ pub struct DefenseAction {
     pub span: Span,
 }
 
+/// One leg of a move: travel along `path_type` to `target`.
+#[derive(Debug, PartialEq, Clone)]
+pub struct MoveSegment {
+    pub target: (f64, f64),
+    pub path_type: PathType,
+}
+
+/// `p1 -> (30, 30) ~> (30, 10)`: `first` starts at the player's position and
+/// each leg in `rest` starts where the previous one ended, so a move always
+/// has at least one leg.
 #[derive(Debug, PartialEq, Clone)]
 pub struct MoveAction {
     pub player: String,
-    pub target: (f64, f64),
-    pub path_type: PathType,
+    pub first: MoveSegment,
+    pub rest: Vec<MoveSegment>,
     pub span: Span,
+}
+
+impl MoveAction {
+    pub fn segments(&self) -> impl Iterator<Item = &MoveSegment> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    /// Where the player ends up: the last leg's target.
+    pub fn target(&self) -> (f64, f64) {
+        self.rest.last().unwrap_or(&self.first).target
+    }
 }
 
 #[derive(Debug, PartialEq, Clone)]

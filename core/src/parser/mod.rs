@@ -789,6 +789,12 @@ impl Parser {
         }
     }
 
+    fn parse_move_segment(&mut self) -> Result<MoveSegment, ParseError> {
+        let path_type = self.expect_arrow()?;
+        let target = self.parse_coordinate()?;
+        Ok(MoveSegment { target, path_type })
+    }
+
     fn parse_action_block(&mut self) -> Action {
         let mut action = Action::default();
         while self.peek().kind != TokenKind::RBrace && self.peek().kind != TokenKind::EOF {
@@ -800,23 +806,28 @@ impl Parser {
                             always_parse_body: false,
                         },
                         |p| {
-                            // Try parsing a move line: player -> target
+                            // player -> target [-> target ...]
                             let span = p.peek_span();
-                            match p.expect_identifier() {
-                                Ok(player) => match p.expect_arrow() {
-                                    Ok(path_type) => match p.parse_coordinate() {
-                                        Ok(target) => {
-                                            action.moves.push(MoveAction {
-                                                player,
-                                                target,
-                                                path_type,
-                                                span,
-                                            });
-                                        }
-                                        Err(e) => p.error(e),
-                                    },
-                                    Err(e) => p.error(e),
-                                },
+                            let parsed = p.expect_identifier().and_then(|player| {
+                                let first = p.parse_move_segment()?;
+                                let mut rest = Vec::new();
+                                while matches!(
+                                    p.peek().kind,
+                                    TokenKind::Arrow
+                                        | TokenKind::CurveArrow(_)
+                                        | TokenKind::Error(_)
+                                ) {
+                                    rest.push(p.parse_move_segment()?);
+                                }
+                                Ok(MoveAction {
+                                    player,
+                                    first,
+                                    rest,
+                                    span,
+                                })
+                            });
+                            match parsed {
+                                Ok(m) => action.moves.push(m),
                                 Err(e) => p.error(e),
                             }
                         },
@@ -1032,7 +1043,7 @@ mod tests {
         assert_eq!(playbook.actions.len(), 1);
         assert_eq!(playbook.actions[0].moves.len(), 1);
         assert_eq!(playbook.actions[0].moves[0].player, "p2");
-        assert_eq!(playbook.actions[0].moves[0].target, (30.0, 40.0));
+        assert_eq!(playbook.actions[0].moves[0].target(), (30.0, 40.0));
 
         assert_eq!(playbook.actions[0].passes.len(), 1);
         assert_eq!(playbook.actions[0].passes[0].from, "p1");
@@ -1067,15 +1078,59 @@ mod tests {
         let mut parser = Parser::new(tokens);
         let (playbook, _) = parser.parse();
 
-        match playbook.actions[0].moves[0].path_type {
+        match playbook.actions[0].moves[0].first.path_type {
             PathType::Curve(CurveDirection::Left(f)) => assert_eq!(f, 0.5),
             _ => panic!("Expected Left Curve with 0.5"),
         }
 
-        match playbook.actions[0].moves[1].path_type {
+        match playbook.actions[0].moves[1].first.path_type {
             PathType::Curve(CurveDirection::Right(f)) => assert_eq!(f, 0.1),
             _ => panic!("Expected Right Curve with 0.1"),
         }
+    }
+
+    #[test]
+    fn test_parse_move_with_waypoints() {
+        let input = "action = { move = { p1 -> (30, 30) ~[r]> (30, 10) -> (0, 0), p2 -> (5, 5) } }";
+        let (playbook, errors) = Parser::new(Lexer::new(input).tokenize()).parse();
+        assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+
+        let moves = &playbook.actions[0].moves;
+        let legs: Vec<_> = moves[0].segments().cloned().collect();
+        assert_eq!(
+            legs,
+            vec![
+                MoveSegment {
+                    target: (30.0, 30.0),
+                    path_type: PathType::Straight,
+                },
+                MoveSegment {
+                    target: (30.0, 10.0),
+                    path_type: PathType::Curve(CurveDirection::Right(DEFAULT_BEZIER_CURVE_FACTOR)),
+                },
+                MoveSegment {
+                    target: (0.0, 0.0),
+                    path_type: PathType::Straight,
+                },
+            ]
+        );
+        assert_eq!(moves[0].target(), (0.0, 0.0));
+        assert_eq!(moves[1].target(), (5.0, 5.0));
+        assert!(moves[1].rest.is_empty());
+    }
+
+    #[test]
+    fn test_parse_move_waypoint_missing_coordinate_errors() {
+        let input = "action = { move = { p1 -> (30, 30) -> , p2 -> (5, 5) } }";
+        let (playbook, errors) = Parser::new(Lexer::new(input).tokenize()).parse();
+        assert_eq!(errors.len(), 1, "errors: {:?}", errors);
+        // The broken entry is dropped; the next entry still parses.
+        let players: Vec<_> = playbook.actions[0]
+            .moves
+            .iter()
+            .map(|m| m.player.as_str())
+            .collect();
+        assert_eq!(players, vec!["p2"]);
     }
 
     #[test]
@@ -1099,11 +1154,11 @@ mod tests {
 
         assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
 
-        match playbook.actions[0].moves[0].path_type {
+        match playbook.actions[0].moves[0].first.path_type {
             PathType::Curve(CurveDirection::Left(f)) => assert_eq!(f, 0.25),
             _ => panic!("Expected Left Curve with 0.25"),
         }
-        match playbook.actions[0].moves[1].path_type {
+        match playbook.actions[0].moves[1].first.path_type {
             PathType::Curve(CurveDirection::Right(f)) => assert_eq!(f, -0.5),
             _ => panic!("Expected Right Curve with -0.5"),
         }
@@ -1176,8 +1231,8 @@ mod tests {
         let (playbook, _) = parser.parse();
 
         assert_eq!(playbook.actions.len(), 2);
-        assert_eq!(playbook.actions[0].moves[0].target, (10.0, 0.0));
-        assert_eq!(playbook.actions[1].moves[0].target, (10.0, 10.0));
+        assert_eq!(playbook.actions[0].moves[0].target(), (10.0, 0.0));
+        assert_eq!(playbook.actions[1].moves[0].target(), (10.0, 10.0));
     }
 
     #[test]
@@ -1250,7 +1305,7 @@ mod tests {
             // Assert
             assert_eq!(count_max_phase_errors(&errors), 1);
             assert_eq!(playbook.actions.len(), 3);
-            assert_eq!(playbook.actions[2].moves[0].target, last_target);
+            assert_eq!(playbook.actions[2].moves[0].target(), last_target);
         }
     }
 

@@ -166,15 +166,18 @@ fn gen_chunks(rng: &mut Rng) -> Vec<String> {
                 match item {
                     "move" => {
                         b.push("p1");
-                        if rng.chance(3) {
-                            // Curve factor lives inside the brackets.
-                            b.push(&format!("~[r:{}]>", 1 + rng.uint(5)));
-                        } else {
-                            b.push("->");
+                        // Optional waypoints: each leg is `arrow (x, y)`.
+                        for _ in 0..1 + rng.uint(3) {
+                            if rng.chance(3) {
+                                // Curve factor lives inside the brackets.
+                                b.push(&format!("~[r:{}]>", 1 + rng.uint(5)));
+                            } else {
+                                b.push("->");
+                            }
+                            b.push("(");
+                            push_coord(&mut b, rng);
+                            b.push(")");
                         }
-                        b.push("(");
-                        push_coord(&mut b, rng);
-                        b.push(")");
                     }
                     "screen" => {
                         b.push("p1");
