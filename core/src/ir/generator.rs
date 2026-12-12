@@ -189,7 +189,7 @@ impl IRGenerator {
 
             // 1. Resolve end positions for this phase
             for move_action in &action.moves {
-                phase_end_positions.insert(move_action.player.clone(), move_action.target);
+                phase_end_positions.insert(move_action.player.clone(), move_action.target());
             }
 
             let moved: HashSet<String> = action.moves.iter().map(|m| m.player.clone()).collect();
@@ -207,20 +207,24 @@ impl IRGenerator {
                     }
                 };
 
-                let curve = match move_action.path_type {
-                    PathType::Straight => None,
-                    PathType::Curve(d) => Some(d),
-                };
-
                 let is_dribble = current_baller.as_ref() == Some(&move_action.player);
 
-                interactions.push(Interaction::Move(MoveLine {
-                    player_id: move_action.player,
-                    from,
-                    to: move_action.target,
-                    curve,
-                    is_dribble,
-                }));
+                // One line per leg, each starting where the previous ended.
+                let mut from = from;
+                for segment in move_action.segments() {
+                    let curve = match &segment.path_type {
+                        PathType::Straight => None,
+                        PathType::Curve(d) => Some(d.clone()),
+                    };
+                    interactions.push(Interaction::Move(MoveLine {
+                        player_id: move_action.player.clone(),
+                        from,
+                        to: segment.target,
+                        curve,
+                        is_dribble,
+                    }));
+                    from = segment.target;
+                }
             }
 
             // Screens. A screener ends the phase at the screen's target, so
@@ -424,8 +428,11 @@ mod tests {
             actions: vec![Action {
                 moves: vec![MoveAction {
                     player: "p2".to_string(),
-                    target: (20.0, 20.0),
-                    path_type: PathType::Straight,
+                    first: MoveSegment {
+                        target: (20.0, 20.0),
+                        path_type: PathType::Straight,
+                    },
+                    rest: vec![],
                     span: dummy_span(),
                 }],
                 passes: vec![PassAction {
@@ -500,8 +507,11 @@ mod tests {
             actions: vec![Action {
                 moves: vec![MoveAction {
                     player: "p99".to_string(),
-                    target: (10.0, 10.0),
-                    path_type: PathType::Straight,
+                    first: MoveSegment {
+                        target: (10.0, 10.0),
+                        path_type: PathType::Straight,
+                    },
+                    rest: vec![],
                     span: dummy_span(),
                 }],
                 ..Default::default()
@@ -628,8 +638,11 @@ mod tests {
             actions: vec![Action {
                 moves: vec![MoveAction {
                     player: "p1".to_string(),
-                    target: (0.0, 100.0),
-                    path_type: PathType::Straight,
+                    first: MoveSegment {
+                        target: (0.0, 100.0),
+                        path_type: PathType::Straight,
+                    },
+                    rest: vec![],
                     span: dummy_span(),
                 }],
                 defenses: vec![DefenseAction {
@@ -697,8 +710,11 @@ mod tests {
             actions: vec![Action {
                 moves: vec![MoveAction {
                     player: "p1".to_string(),
-                    target: (0.0, 80.0),
-                    path_type: PathType::Straight,
+                    first: MoveSegment {
+                        target: (0.0, 80.0),
+                        path_type: PathType::Straight,
+                    },
+                    rest: vec![],
                     span: dummy_span(),
                 }],
                 defenses: vec![
@@ -912,14 +928,20 @@ mod tests {
                 moves: vec![
                     MoveAction {
                         player: "p1".to_string(),
-                        target: (0.0, 40.0),
-                        path_type: PathType::Straight,
+                        first: MoveSegment {
+                            target: (0.0, 40.0),
+                            path_type: PathType::Straight,
+                        },
+                        rest: vec![],
                         span: span_at(5, 13),
                     },
                     MoveAction {
                         player: "p1".to_string(),
-                        target: (50.0, 0.0),
-                        path_type: PathType::Straight,
+                        first: MoveSegment {
+                            target: (50.0, 0.0),
+                            path_type: PathType::Straight,
+                        },
+                        rest: vec![],
                         span: span_at(6, 13),
                     },
                 ],
@@ -1027,8 +1049,11 @@ mod tests {
 
         let move_to = |target: (f64, f64)| MoveAction {
             player: "p1".to_string(),
-            target,
-            path_type: PathType::Straight,
+            first: MoveSegment {
+                target,
+                path_type: PathType::Straight,
+            },
+            rest: vec![],
             span: dummy_span(),
         };
         let defense = || DefenseAction {
@@ -1087,6 +1112,63 @@ mod tests {
     }
 
     #[test]
+    fn test_move_with_waypoints_chains_legs_and_ends_at_last_target() {
+        let mut positions = HashMap::new();
+        positions.insert("p1".to_string(), ((0.0, 30.0), dummy_span()));
+        positions.insert("p2".to_string(), ((-50.0, 0.0), dummy_span()));
+
+        let leg = |x: f64, y: f64| MoveSegment {
+            target: (x, y),
+            path_type: PathType::Straight,
+        };
+        let playbook = Playbook {
+            players: vec!["p1".to_string(), "p2".to_string()],
+            state: State {
+                baller: Some("p2".to_string()),
+                positions,
+                ..Default::default()
+            },
+            actions: vec![Action {
+                moves: vec![MoveAction {
+                    player: "p1".to_string(),
+                    first: leg(30.0, 30.0),
+                    rest: vec![leg(30.0, 10.0)],
+                    span: dummy_span(),
+                }],
+                passes: vec![PassAction {
+                    from: "p2".to_string(),
+                    to: "p1".to_string(),
+                    timing: Timing::After,
+                    span: dummy_span(),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let scene = IRGenerator::generate(playbook).unwrap();
+        let legs: Vec<_> = scene
+            .interactions
+            .iter()
+            .filter_map(|i| match i {
+                Interaction::Move(m) => Some((m.from, m.to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            legs,
+            vec![((0.0, 30.0), (30.0, 30.0)), ((30.0, 30.0), (30.0, 10.0))]
+        );
+        let p1 = scene.entities.iter().find(|e| e.id == "p1").unwrap();
+        assert_eq!(p1.end_pos, (30.0, 10.0));
+        // A pass to p1 lands at the end of the whole path, not the waypoint.
+        assert!(scene.interactions.contains(&Interaction::Pass(PassLine {
+            from: (-50.0, 0.0),
+            to: (30.0, 10.0),
+        })));
+    }
+
+    #[test]
     fn test_move_after_screen_starts_from_screen_end() {
         // Regression for #113: a screener ends the phase at the screen's
         // target, so its next move starts from there.
@@ -1108,8 +1190,11 @@ mod tests {
                 Action {
                     moves: vec![MoveAction {
                         player: "p5".to_string(),
-                        target: (90.0, -80.0),
-                        path_type: PathType::Straight,
+                        first: MoveSegment {
+                            target: (90.0, -80.0),
+                            path_type: PathType::Straight,
+                        },
+                        rest: vec![],
                         span: dummy_span(),
                     }],
                     ..Default::default()
@@ -1186,8 +1271,11 @@ mod tests {
             actions: vec![Action {
                 moves: vec![MoveAction {
                     player: "p1".to_string(),
-                    target: (20.0, 0.0),
-                    path_type: PathType::Straight,
+                    first: MoveSegment {
+                        target: (20.0, 0.0),
+                        path_type: PathType::Straight,
+                    },
+                    rest: vec![],
                     span: dummy_span(),
                 }],
                 screens: vec![screen_to("p1", ScreenTarget::Coordinate(0.0, 20.0))],

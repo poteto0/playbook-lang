@@ -64,3 +64,11 @@
 - [x] Add `fixtures/defense.playbook` (+ generated `.svg`)
 - [x] `/simplify` pass: dedup parser/IR defense-resolution helpers, drop redundant clone, share a renderer straight-line helper
 
+
+## Move Waypoints (#116)
+- [x] AST: `MoveAction` holds `first: MoveSegment` + `rest: Vec<MoveSegment>` (non-empty by construction)
+- [x] Parser: `p1 -> (30, 30) ~[r]> (30, 10)` chains legs, each with its own arrow
+- [x] IR: one `MoveLine` per leg; end position is the last leg's target
+- [x] Renderer: only the final leg gets the arrowhead (existing last-line rule)
+- [x] Formatter: writes every leg; fuzz generator emits waypoints
+- [x] Docs (`docs/docs/ast/action.md`) and `fixtures/waypoint.playbook`

@@ -553,6 +553,25 @@ mod tests {
     }
 
     #[test]
+    fn test_move_through_waypoint_draws_connected_legs_with_one_arrowhead() {
+        // #116: the legs meet at the waypoint, and only the final leg ends
+        // with an arrowhead.
+        let input = r#"
+            players = { p1 }
+            state = { position = { p1 = (0, 30) } }
+            action = { move = { p1 -> (30, 30) -> (30, 10) } }
+        "#;
+        let output = Renderer::new().render(input).expect("Failed to render");
+        assert!(output.contains(
+            "<line x1=\"0\" y1=\"30\" x2=\"30\" y2=\"30\" stroke=\"black\" stroke-width=\"2\" />"
+        ));
+        assert!(output.contains(
+            "<line x1=\"30\" y1=\"30\" x2=\"30\" y2=\"10\" stroke=\"black\" stroke-width=\"2\" marker-end=\"url(#arrowhead)\" />"
+        ));
+        assert_eq!(output.matches("url(#arrowhead)").count(), 1);
+    }
+
+    #[test]
     fn test_play_reports_defenders_separately_from_players() {
         let renderer = Renderer::new();
         let input = r#"

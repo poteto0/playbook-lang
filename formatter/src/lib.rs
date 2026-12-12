@@ -277,10 +277,12 @@ impl Formatter {
             this.write_leading_comments(m.span);
             this.push_str(&this.indent());
             this.push_str(&m.player);
-            this.push_str(" ");
-            let path_str = this.format_path_type(&m.path_type);
-            this.push_str(&path_str);
-            this.push_str(&format!(" ({}, {}),\n", m.target.0, m.target.1));
+            for segment in m.segments() {
+                let path_str = this.format_path_type(&segment.path_type);
+                let (x, y) = segment.target;
+                this.push_str(&format!(" {} ({}, {})", path_str, x, y));
+            }
+            this.push_str(",\n");
         });
     }
 
@@ -431,6 +433,22 @@ action = {
         let first_pass = format(input);
         let second_pass = format(&first_pass);
         assert_eq!(first_pass, second_pass, "Formatting should be idempotent");
+    }
+
+    #[test]
+    fn test_format_move_with_waypoints() {
+        let input = "action={move={p1->(30,30)~[r]>(30,10)->(0,0)}}";
+        let expected = r#"state = {
+}
+
+action = {
+  move = {
+    p1 -> (30, 30) ~[r:0.3]> (30, 10) -> (0, 0),
+  },
+}
+"#;
+        assert_eq!(format(input), expected);
+        assert_eq!(format(expected), expected);
     }
 
     #[test]
